@@ -56,6 +56,19 @@ fn parse_expiry(option: &Value, amount: &Value) -> Result<Instant, &'static str>
     let (Value::Bulk(opt), Value::Bulk(num)) = (option, amount) else {
         return Err("-ERR invalid param type\r\n");
     };
+    let is_px = opt.eq_ignore_ascii_case("PX");
+    let is_ex = opt.eq_ignore_ascii_case("EX");
+    if !is_ex && !is_px {
+        return Err("-ERR invalid param type\r\n");
+    }
+
+    let n = num
+        .parse::<u64>()
+        .map_err(|_| "-ERR invalid expire time\r\n")?;
+
+    if 0 == u64::from_str_radix(num.as_str(), 10).unwrap() {
+        return Err("-ERR invalid param, can not be 0");
+    }
     let duration = if opt.eq_ignore_ascii_case("PX") {
         let ms = num
             .parse::<u64>()

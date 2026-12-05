@@ -1,4 +1,4 @@
-use std::{io::Write, time::Instant};
+use std::{io::Write, time::Instant, unreachable};
 
 use resp::{Value, encode};
 
@@ -17,53 +17,50 @@ impl Cmd for GetCmd {
             return Ok(());
         }
         let k = argv[0].clone();
+
+        enum Outcome {
+            Nil,
+            Value(Vec<u8>),
+            Expired,
+        }
         match k {
             Value::Bulk(k) => {
-                let guard = ctx.db.kv_store.read().unwrap();
-                let mut is_expired = false;
-                match guard.get(&k) {
-                    None => stream.write_all(b"$-1\r\n")?,
-                    Some(v) => match v.expires_at {
-                        Some(ddl) if ddl <= Instant::now() => {
-                            is_expired = true;
-                        }
-                        _ => {
-                            let s = String::from_utf8_lossy(&v.data).to_string();
-                            let bulk_s = encode(&Value::Bulk(s));
-                            stream.write_all(&bulk_s)?;
-                        }
-                    },
-                }
-                if is_expired {
-                    drop(guard);
-                    {
+                let first = {
+                    let guard = ctx.db.kv_store.read().unwrap();
+                    match guard.get(&k) {
+                        None => Outcome::Nil,
+                        Some(v) => match v.expires_at {
+                            Some(ddl) if ddl <= Instant::now() => Outcome::Expired,
+                            _ => Outcome::Value(v.data.clone()),
+                        },
+                    }
+                };
+                let outcome = match first {
+                    Outcome::Expired => {
                         let mut w_guard = ctx.db.kv_store.write().unwrap();
                         match w_guard.get(&k) {
-                            None => stream.write_all(b"$-1\r\n")?,
                             Some(v) => match v.expires_at {
                                 Some(ddl) if ddl <= Instant::now() => {
                                     w_guard.remove(&k);
-                                    stream.write_all(b"$-1\r\n")?;
+                                    Outcome::Nil
                                 }
-                                _ => {
-                                    stream.write_all(&v.data.clone())?;
-                                }
+                                _ => Outcome::Value(v.data.clone()),
                             },
+                            None => Outcome::Nil,
                         }
                     }
+                    other => other,
+                };
+                match outcome {
+                    Outcome::Nil => stream.write_all(b"$-1\r\n")?,
+                    Outcome::Value(v) => {
+                        let s = String::from_utf8_lossy(&v).to_string();
+                        stream.write_all(&encode(&Value::Bulk(s)))?
+                    }
+                    Outcome::Expired => unreachable!(),
                 }
-                // if let Some(v) = guard.get(&k) {
-                //     let s = String::from_utf8_lossy(v).to_string();
-                //     let bulk_s = encode(&Value::Bulk(s));
-                //     stream.write_all(&bulk_s)?;
-                // } else {
-                //     stream.write_all(b"$-1\r\n")?;
-                //     return Ok(());
-                // }
             }
-            _ => {
-                stream.write_all(b"-ERR invalid key type\r\n")?;
-            }
+            _ => stream.write_all(b"-ERR invalid param type\r\n")?,
         }
         Ok(())
     }
